@@ -10,7 +10,7 @@ use std::io::Read;
 use std::{mem, slice};
 
 use crate::archive::Archive;
-use crate::base::{DeterministicState, OzzError, OzzIndex};
+use crate::base::{DeterministicState, OzzError, OzzIndex, SKELETON_MAX_JOINTS, SKELETON_NO_PARENT};
 use crate::math::SoaTransform;
 
 /// Rexported `BiHashMap` in bimap crate.
@@ -45,7 +45,8 @@ impl Drop for Skeleton {
         if !self.joint_rest_poses.is_null() {
             if self.size != 0 {
                 unsafe {
-                    let layout = Layout::from_size_align_unchecked(self.size, mem::align_of::<SoaTransform>());
+                    let layout = Layout::from_size_align(self.size, mem::align_of::<SoaTransform>())
+                        .expect("Skeleton drop layout invalid");
                     alloc::dealloc(self.joint_rest_poses as *mut u8, layout);
                 }
             }
@@ -98,7 +99,7 @@ impl Skeleton {
         }
 
         let num_joints: u32 = archive.read()?;
-        if num_joints > i16::MAX as u32 {
+        if num_joints > SKELETON_MAX_JOINTS as u32 {
             return Err(OzzError::InvalidResource);
         }
         if num_joints == 0 || !with_joints {
@@ -119,6 +120,9 @@ impl Skeleton {
         for idx in 0..num_joints {
             joint_names.insert(archive.read::<String>()?, idx as i16);
         }
+        if joint_names.len() != num_joints as usize {
+            return Err(OzzError::InvalidResource);
+        }
 
         let joint_parents: Vec<i16> = archive.read_vec(num_joints as usize)?;
 
@@ -134,10 +138,20 @@ impl Skeleton {
     ///
     /// Uses joint data from `meta` if present, otherwise reads it from the archive.
     pub fn from_archive_with_meta(archive: &mut Archive<impl Read>, meta: SkeletonMeta) -> Result<Skeleton, OzzError> {
+        if meta.num_joints > SKELETON_MAX_JOINTS as u32 {
+            return Err(OzzError::InvalidResource);
+        }
+        if meta.num_joints == 0 {
+            return Ok(Skeleton::new(&meta));
+        }
+
         let has_joints = !meta.joint_names.is_empty();
         let mut skeleton = Skeleton::new(&meta);
 
         if has_joints {
+            if meta.joint_names.len() != skeleton.num_joints() || meta.joint_parents.len() != skeleton.num_joints() {
+                return Err(OzzError::InvalidResource);
+            }
             skeleton.joint_names = meta.joint_names;
             skeleton.joint_parents_mut().copy_from_slice(&meta.joint_parents);
         } else {
@@ -152,6 +166,7 @@ impl Skeleton {
             archive.read_slice(skeleton.joint_parents_mut())?;
         }
 
+        skeleton.validate_parents()?;
         archive.read_slice(skeleton.joint_rest_poses_mut())?;
         Ok(skeleton)
     }
@@ -165,7 +180,7 @@ impl Skeleton {
     /// Reads a `Skeleton` from a file.
     #[cfg(not(feature = "wasm"))]
     pub fn from_path<P: AsRef<std::path::Path>>(path: P) -> Result<Skeleton, OzzError> {
-        let mut archive = Archive::from_path(path)?;
+        let mut archive = Archive::from_path_buffered(path)?;
         Skeleton::from_archive(&mut archive)
     }
 
@@ -221,8 +236,9 @@ impl Skeleton {
             let mut ptr = if skeleton.size == 0 {
                 std::ptr::NonNull::<SoaTransform>::dangling().as_ptr() as *mut u8
             } else {
-                let layout = Layout::from_size_align_unchecked(skeleton.size, ALIGN);
-                let ptr = alloc::alloc(layout);
+                let layout =
+                    Layout::from_size_align(skeleton.size, ALIGN).expect("Skeleton allocation layout invalid");
+                let ptr = alloc::alloc_zeroed(layout);
                 if ptr.is_null() {
                     alloc::handle_alloc_error(layout);
                 }
@@ -237,6 +253,16 @@ impl Skeleton {
             debug_assert_eq!(ptr, (skeleton.joint_rest_poses as *mut u8).add(skeleton.size));
         }
         skeleton
+    }
+
+    fn validate_parents(&self) -> Result<(), OzzError> {
+        for (idx, &parent) in self.joint_parents().iter().enumerate() {
+            let parent = parent as i32;
+            if parent != SKELETON_NO_PARENT && (parent < 0 || parent as usize >= idx) {
+                return Err(OzzError::InvalidResource);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -362,7 +388,7 @@ impl Skeleton {
 
 #[cfg(feature = "rkyv")]
 #[repr(C)]
-#[derive(rkyv::Portable)]
+#[derive(rkyv::Portable, bytecheck::CheckBytes)]
 pub struct ArchivedSkeleton {
     pub num_joints: rkyv::primitive::ArchivedU32,
     pub joint_rest_poses: rkyv::vec::ArchivedVec<SoaTransform>,
@@ -458,7 +484,7 @@ const _: () = {
         #[inline]
         fn deserialize(&self, deserializer: &mut D) -> Result<Skeleton, D::Error> {
             let num_joints = self.num_joints.to_native();
-            if num_joints > i16::MAX as u32 {
+            if num_joints > SKELETON_MAX_JOINTS as u32 {
                 fail!(OzzError::InvalidResource);
             }
             let mut skeleton = Skeleton::new(&SkeletonMeta {
@@ -494,6 +520,9 @@ const _: () = {
             skeleton
                 .joint_parents_mut()
                 .copy_from_deserialize(deserializer, &self.joint_parents)?;
+            if let Err(err) = skeleton.validate_parents() {
+                fail!(err);
+            }
             Ok(skeleton)
         }
     }
@@ -514,12 +543,19 @@ const _: () = {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Skeleton, D::Error> {
             let raw = SkeletonRaw::deserialize(deserializer)?;
             let num_joints = raw.joint_parents.len();
-            if raw.joint_rest_poses.len() != num_joints.div_ceil(4) || raw.joint_names.len() != num_joints {
+            if num_joints > SKELETON_MAX_JOINTS as usize
+                || raw.joint_rest_poses.len() != num_joints.div_ceil(4)
+                || raw.joint_names.len() != num_joints
+            {
                 return Err(serde::de::Error::custom(
                     "skeleton rest poses/parents/names are inconsistent",
                 ));
             }
-            Ok(Skeleton::from_raw(&raw))
+            let skeleton = Skeleton::from_raw(&raw);
+            skeleton
+                .validate_parents()
+                .map_err(|e| serde::de::Error::custom(e.to_string()))?;
+            Ok(skeleton)
         }
     }
 };
@@ -531,6 +567,52 @@ mod tests {
 
     use super::*;
     use crate::math::{SoaQuat, SoaVec3};
+
+    #[test]
+    #[wasm_bindgen_test]
+    fn test_skeleton_validation() {
+        // 0-joint empty skeleton archive (little-endian: endian tag, "ozz-skeleton\0", version=2, num_joints=0).
+        let mut buf = Vec::new();
+        buf.push(1u8);
+        buf.extend_from_slice(b"ozz-skeleton\0");
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let mut archive = Archive::from_vec(buf).unwrap();
+        let empty = Skeleton::from_archive(&mut archive).unwrap();
+        assert_eq!(empty.num_joints(), 0);
+        assert!(empty.joint_parents().is_empty());
+        assert!(empty.joint_rest_poses().is_empty());
+
+        // Exceeding SKELETON_MAX_JOINTS must fail.
+        let mut buf = Vec::new();
+        buf.push(1u8);
+        buf.extend_from_slice(b"ozz-skeleton\0");
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(SKELETON_MAX_JOINTS as u32 + 1).to_le_bytes());
+        let mut archive = Archive::from_vec(buf).unwrap();
+        assert!(Skeleton::from_archive(&mut archive).unwrap_err().is_invalid_resource());
+
+        // Mismatched meta passed to from_archive_with_meta must return Err instead of panicking.
+        let mut names = JointHashMap::with_hashers(DeterministicState::new(), DeterministicState::new());
+        names.insert("root".to_string(), 0);
+        let bad_meta = SkeletonMeta {
+            version: Skeleton::version(),
+            num_joints: 2,
+            joint_names: names,
+            joint_parents: vec![-1],
+        };
+        let mut archive = Archive::from_vec(vec![1u8]).unwrap();
+        assert!(Skeleton::from_archive_with_meta(&mut archive, bad_meta)
+            .unwrap_err()
+            .is_invalid_resource());
+
+        // Invalid parent topology must be rejected.
+        let mut bad_skel = rest_pose_test_skeleton();
+        bad_skel.joint_parents_mut()[1] = 2; // parent >= idx
+        assert!(bad_skel.validate_parents().unwrap_err().is_invalid_resource());
+        bad_skel.joint_parents_mut()[1] = -2; // invalid negative parent
+        assert!(bad_skel.validate_parents().unwrap_err().is_invalid_resource());
+    }
 
     #[allow(clippy::excessive_precision)]
     #[test]
@@ -636,7 +718,7 @@ mod tests {
 
         let skeleton = Skeleton::from_path("./resource/playback/skeleton.ozz").unwrap();
         let buf = rkyv::to_bytes::<Error>(&skeleton).unwrap();
-        let archived = unsafe { rkyv::access_unchecked::<ArchivedSkeleton>(&buf) };
+        let archived = rkyv::access::<ArchivedSkeleton, Error>(&buf).unwrap();
         let skeleton2: Skeleton = rkyv::deserialize::<_, Error>(archived).unwrap();
 
         assert_eq!(skeleton.joint_rest_poses(), skeleton2.joint_rest_poses());
