@@ -5,6 +5,8 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
 #[cfg(not(feature = "wasm"))]
 use std::fs::File;
+#[cfg(not(feature = "wasm"))]
+use std::io::BufReader;
 use std::io::{Cursor, Read};
 #[cfg(not(feature = "wasm"))]
 use std::path::Path;
@@ -26,7 +28,7 @@ impl<R: Read> Archive<R> {
     pub fn new(mut read: R) -> Result<Archive<R>, OzzError> {
         let mut endian_tag = [0u8; 1];
         read.read_exact(&mut endian_tag)?;
-        let file_endian = Endian::from_tag(endian_tag[0]);
+        let file_endian = Endian::from_tag(endian_tag[0]).ok_or(OzzError::InvalidTag)?;
         let native_endian = Endian::native();
         Ok(Archive {
             read,
@@ -95,6 +97,15 @@ impl Archive<File> {
     }
 }
 
+#[cfg(not(feature = "wasm"))]
+impl Archive<BufReader<File>> {
+    /// Creates a buffered `Archive` from a path.
+    pub fn from_path_buffered<P: AsRef<Path>>(path: P) -> Result<Archive<BufReader<File>>, OzzError> {
+        let file = File::open(path)?;
+        Archive::new(BufReader::new(file))
+    }
+}
+
 impl Archive<Cursor<Vec<u8>>> {
     /// Creates an `Archive` from a `Vec<u8>`.
     pub fn from_vec(buf: Vec<u8>) -> Result<Archive<Cursor<Vec<u8>>>, OzzError> {
@@ -130,8 +141,10 @@ pub trait ArchiveRead<T> {
     #[inline]
     fn read_vec<R: Read>(archive: &mut Archive<R>, count: usize) -> Result<Vec<T>, OzzError> {
         let mut buffer = Vec::new();
-        // `count` is untrusted: fail instead of aborting on huge allocations.
-        buffer.try_reserve_exact(count).map_err(|_| OzzError::InvalidResource)?;
+        // Cap initial preallocation so a truncated/malicious archive with a huge `count`
+        // fails on EOF instead of allocating gigabytes upfront.
+        let prealloc = count.min(4096);
+        buffer.try_reserve(prealloc).map_err(|_| OzzError::InvalidResource)?;
         for _ in 0..count {
             buffer.push(Self::read(archive)?);
         }
@@ -266,5 +279,20 @@ mod tests {
         assert!(!archive.endian_swap);
         assert_eq!(archive.read_tag().unwrap(), "ozz-animation");
         assert_eq!(archive.read_version().unwrap(), 7);
+
+        #[cfg(not(feature = "wasm"))]
+        {
+            let mut buffered = Archive::from_path_buffered("./resource/playback/animation.ozz").unwrap();
+            assert!(!buffered.endian_swap);
+            assert_eq!(buffered.read_tag().unwrap(), "ozz-animation");
+            assert_eq!(buffered.read_version().unwrap(), 7);
+        }
+
+        // Huge untrusted count on a tiny stream should hit EOF without huge upfront allocation.
+        let mut tiny = Archive::from_vec(vec![1u8]).unwrap();
+        assert!(tiny.read_vec::<u32>(usize::MAX / 4).unwrap_err().is_io());
+
+        // Endian tag must be 0 (big) or 1 (little).
+        assert!(matches!(Archive::from_vec(vec![2u8]), Err(OzzError::InvalidTag)));
     }
 }
