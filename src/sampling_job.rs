@@ -275,7 +275,8 @@ impl Drop for SamplingContext {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
-                let layout = Layout::from_size_align_unchecked(self.size(), mem::size_of::<f32x4>());
+                let layout = Layout::from_size_align(self.size(), mem::align_of::<f32x4>())
+                    .expect("SamplingContext drop layout invalid");
                 alloc::dealloc(self.0 as *mut u8, layout);
             }
             self.0 = std::ptr::null_mut();
@@ -298,18 +299,23 @@ impl SamplingContext {
     ///
     /// * `max_tracks` - The maximum number of tracks that the context can handle.
     pub fn new(max_tracks: usize) -> SamplingContext {
-        const ALIGN: usize = mem::size_of::<f32x4>();
+        assert!(
+            max_tracks <= (isize::MAX as usize) / 256,
+            "SamplingContext capacity overflow"
+        );
+
+        const ALIGN: usize = mem::align_of::<f32x4>();
         let max_soa_tracks = max_tracks.div_ceil(4);
         let max_tracks = max_soa_tracks * 4;
         let max_outdated = max_soa_tracks.div_ceil(8);
         let translation_size = mem::size_of::<InterpSoaFloat3>() * max_soa_tracks
-            + mem::size_of::<i32>() * max_tracks
+            + mem::size_of::<u32>() * max_tracks
             + mem::size_of::<u8>() * max_outdated;
         let rotation_size = mem::size_of::<InterpSoaQuaternion>() * max_soa_tracks
-            + mem::size_of::<i32>() * max_tracks
+            + mem::size_of::<u32>() * max_tracks
             + mem::size_of::<u8>() * max_outdated;
         let scale_size = mem::size_of::<InterpSoaFloat3>() * max_soa_tracks
-            + mem::size_of::<i32>() * max_tracks
+            + mem::size_of::<u32>() * max_tracks
             + mem::size_of::<u8>() * max_outdated;
         let size = align_usize(mem::size_of::<SamplingContextInner>(), ALIGN)
             + align_usize(translation_size, ALIGN)
@@ -317,8 +323,11 @@ impl SamplingContext {
             + align_usize(scale_size, ALIGN);
 
         unsafe {
-            let layout = Layout::from_size_align_unchecked(size, mem::size_of::<f32x4>());
-            let mut ptr = alloc::alloc(layout);
+            let layout = Layout::from_size_align(size, ALIGN).expect("SamplingContext layout invalid");
+            let mut ptr = alloc::alloc_zeroed(layout);
+            if ptr.is_null() {
+                alloc::handle_alloc_error(layout);
+            }
             let mut ctx = SamplingContext(ptr as *mut SamplingContextInner);
             let inner = ctx.inner_mut();
             *inner = SamplingContextInner::default();
@@ -584,74 +593,110 @@ impl SamplingContext {
 
     #[inline]
     fn translation_update_args<'t>(&'t mut self, animation: &Animation) -> UpdateArgs<'t> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
         let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         UpdateArgs {
-            num_tracks: animation.num_tracks(),
-            num_soa_tracks: animation.num_soa_tracks(),
-            entries: unsafe { slice::from_raw_parts_mut(inner.translation_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.translation_outdated, inner.max_outdated) },
+            num_tracks,
+            num_soa_tracks,
+            entries: unsafe { slice::from_raw_parts_mut(inner.translation_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.translation_outdated, num_outdated) },
             next: &mut inner.translation_next,
         }
     }
 
     #[inline]
-    fn translation_decompress_args(&self) -> DecompressArgs<'_, InterpSoaFloat3> {
-        let inner = self.inner();
+    fn translation_decompress_args(&mut self, animation: &Animation) -> DecompressArgs<'_, InterpSoaFloat3> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
+        let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         DecompressArgs {
-            entries: unsafe { slice::from_raw_parts(inner.translation_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.translation_outdated, inner.max_outdated) },
-            values: unsafe { slice::from_raw_parts_mut(inner.translations, inner.max_soa_tracks) },
+            entries: unsafe { slice::from_raw_parts(inner.translation_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.translation_outdated, num_outdated) },
+            values: unsafe { slice::from_raw_parts_mut(inner.translations, num_soa_tracks) },
         }
     }
 
     #[inline]
     fn rotation_update_args(&mut self, animation: &Animation) -> UpdateArgs<'_> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
         let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         UpdateArgs {
-            num_tracks: animation.num_tracks(),
-            num_soa_tracks: animation.num_soa_tracks(),
-            entries: unsafe { slice::from_raw_parts_mut(inner.rotation_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.rotation_outdated, inner.max_outdated) },
+            num_tracks,
+            num_soa_tracks,
+            entries: unsafe { slice::from_raw_parts_mut(inner.rotation_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.rotation_outdated, num_outdated) },
             next: &mut inner.rotation_next,
         }
     }
 
     #[inline]
-    fn rotation_decompress_args(&self) -> DecompressArgs<'_, InterpSoaQuaternion> {
-        let inner = self.inner();
+    fn rotation_decompress_args(&mut self, animation: &Animation) -> DecompressArgs<'_, InterpSoaQuaternion> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
+        let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         DecompressArgs {
-            entries: unsafe { slice::from_raw_parts(inner.rotation_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.rotation_outdated, inner.max_outdated) },
-            values: unsafe { slice::from_raw_parts_mut(inner.rotations, inner.max_soa_tracks) },
+            entries: unsafe { slice::from_raw_parts(inner.rotation_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.rotation_outdated, num_outdated) },
+            values: unsafe { slice::from_raw_parts_mut(inner.rotations, num_soa_tracks) },
         }
     }
 
     #[inline]
     fn scale_update_args(&mut self, animation: &Animation) -> UpdateArgs<'_> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
         let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         UpdateArgs {
-            num_tracks: animation.num_tracks(),
-            num_soa_tracks: animation.num_soa_tracks(),
-            entries: unsafe { slice::from_raw_parts_mut(inner.scale_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.scale_outdated, inner.max_outdated) },
+            num_tracks,
+            num_soa_tracks,
+            entries: unsafe { slice::from_raw_parts_mut(inner.scale_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.scale_outdated, num_outdated) },
             next: &mut inner.scale_next,
         }
     }
 
     #[inline]
-    fn scale_decompress_args(&self) -> DecompressArgs<'_, InterpSoaFloat3> {
-        let inner = self.inner();
+    fn scale_decompress_args(&mut self, animation: &Animation) -> DecompressArgs<'_, InterpSoaFloat3> {
+        let num_soa_tracks = animation.num_soa_tracks();
+        let num_tracks = num_soa_tracks * 4;
+        let num_outdated = num_soa_tracks.div_ceil(8);
+        let inner = self.inner_mut();
+        debug_assert!(num_soa_tracks <= inner.max_soa_tracks);
+        debug_assert!(num_tracks <= inner.max_tracks);
+        debug_assert!(num_outdated <= inner.max_outdated);
         DecompressArgs {
-            entries: unsafe { slice::from_raw_parts(inner.scale_entries, inner.max_tracks) },
-            outdated: unsafe { slice::from_raw_parts_mut(inner.scale_outdated, inner.max_outdated) },
-            values: unsafe { slice::from_raw_parts_mut(inner.scales, inner.max_soa_tracks) },
+            entries: unsafe { slice::from_raw_parts(inner.scale_entries, num_tracks) },
+            outdated: unsafe { slice::from_raw_parts_mut(inner.scale_outdated, num_outdated) },
+            values: unsafe { slice::from_raw_parts_mut(inner.scales, num_soa_tracks) },
         }
     }
 }
 
 #[cfg(feature = "rkyv")]
 #[repr(C)]
-#[derive(rkyv::Portable)]
+#[derive(rkyv::Portable, bytecheck::CheckBytes)]
 pub struct ArchivedSamplingContext {
     pub animation_runtime_id: rkyv::primitive::ArchivedU64,
     pub max_tracks: rkyv::primitive::ArchivedU32,
@@ -759,13 +804,13 @@ const _: () = {
             serializer.align_for::<InterpSoaFloat3>()?;
             Ok(SamplingContextResolver {
                 translations: ArchivedVec::serialize_from_slice(self.translations(), serializer)?,
-                rotations: ArchivedVec::serialize_from_slice(self.rotations(), serializer)?,
-                scales: ArchivedVec::serialize_from_slice(self.scales(), serializer)?,
                 translation_entries: ArchivedVec::serialize_from_slice(self.translation_entries(), serializer)?,
-                rotation_entries: ArchivedVec::serialize_from_slice(self.rotation_entries(), serializer)?,
-                scale_entries: ArchivedVec::serialize_from_slice(self.scale_entries(), serializer)?,
                 translation_outdateds: ArchivedVec::serialize_from_slice(self.translation_outdated(), serializer)?,
+                rotations: ArchivedVec::serialize_from_slice(self.rotations(), serializer)?,
+                rotation_entries: ArchivedVec::serialize_from_slice(self.rotation_entries(), serializer)?,
                 rotation_outdateds: ArchivedVec::serialize_from_slice(self.rotation_outdated(), serializer)?,
+                scales: ArchivedVec::serialize_from_slice(self.scales(), serializer)?,
+                scale_entries: ArchivedVec::serialize_from_slice(self.scale_entries(), serializer)?,
                 scale_outdateds: ArchivedVec::serialize_from_slice(self.scale_outdated(), serializer)?,
             })
         }
@@ -834,7 +879,7 @@ const _: () = {
 
 #[cfg(feature = "serde")]
 const _: () = {
-    use serde::de::{self, MapAccess, Visitor};
+    use serde::de;
     use serde::ser::SerializeMap;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -863,87 +908,75 @@ const _: () = {
         }
     }
 
-    impl<'de> Deserialize<'de> for SamplingContext {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<SamplingContext, D::Error> {
-            deserializer.deserialize_map(SamplingContextVisitor)
-        }
+    #[derive(Deserialize)]
+    struct SamplingContextRaw {
+        max_tracks: usize,
+        #[serde(default)]
+        animation_runtime_id: u64,
+        #[serde(default)]
+        ratio: f32,
+        #[serde(default)]
+        translations: Option<Vec<InterpSoaFloat3>>,
+        #[serde(default)]
+        translation_entries: Option<Vec<u32>>,
+        #[serde(default)]
+        translation_outdated: Option<Vec<u8>>,
+        #[serde(default)]
+        translation_next: usize,
+        #[serde(default)]
+        rotations: Option<Vec<InterpSoaQuaternion>>,
+        #[serde(default)]
+        rotation_entries: Option<Vec<u32>>,
+        #[serde(default)]
+        rotation_outdated: Option<Vec<u8>>,
+        #[serde(default)]
+        rotation_next: usize,
+        #[serde(default)]
+        scales: Option<Vec<InterpSoaFloat3>>,
+        #[serde(default)]
+        scale_entries: Option<Vec<u32>>,
+        #[serde(default)]
+        scale_outdated: Option<Vec<u8>>,
+        #[serde(default)]
+        scale_next: usize,
     }
 
-    struct SamplingContextVisitor;
-
-    impl<'de> Visitor<'de> for SamplingContextVisitor {
-        type Value = SamplingContext;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("struct SamplingContext")
-        }
-
-        fn visit_map<V: MapAccess<'de>>(self, mut map: V) -> Result<Self::Value, V::Error> {
-            fn checked_copy<T: Clone, E: de::Error>(dst: &mut [T], src: &[T]) -> Result<(), E> {
-                if dst.len() != src.len() {
-                    return Err(E::custom(format!(
-                        "sampling context buffer length mismatch: expected {}, got {}",
-                        dst.len(),
-                        src.len()
-                    )));
+    impl<'de> Deserialize<'de> for SamplingContext {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<SamplingContext, D::Error> {
+            fn checked_copy<T: Copy, E: de::Error>(dst: &mut [T], src: Option<&[T]>) -> Result<(), E> {
+                if let Some(src) = src {
+                    if dst.len() != src.len() {
+                        return Err(E::custom(format!(
+                            "sampling context buffer length mismatch: expected {}, got {}",
+                            dst.len(),
+                            src.len()
+                        )));
+                    }
+                    dst.copy_from_slice(src);
                 }
-                dst.clone_from_slice(src);
                 Ok(())
             }
 
-            let mut max_tracks: Option<usize> = None;
-            while let Some(key) = map.next_key::<&str>()? {
-                if key == "max_tracks" {
-                    max_tracks = Some(map.next_value()?);
-                    break;
-                } else {
-                    map.next_value::<serde::de::IgnoredAny>()?;
-                }
+            let raw = SamplingContextRaw::deserialize(deserializer)?;
+            if raw.max_tracks > (isize::MAX as usize) / 256 {
+                return Err(de::Error::custom("sampling context max_tracks overflow"));
             }
-            let mut ctx: SamplingContext = match max_tracks {
-                Some(max_tracks) => SamplingContext::new(max_tracks),
-                None => return Err(de::Error::custom("Miss field max_tracks")),
-            };
 
-            while let Some(key) = map.next_key()? {
-                match key {
-                    "animation_runtime_id" => ctx.set_animation_runtime_id(map.next_value()?),
-                    "ratio" => ctx.set_ratio(map.next_value()?),
-                    "translations" => {
-                        checked_copy(ctx.translations_mut(), &map.next_value::<Vec<InterpSoaFloat3>>()?)?;
-                    }
-                    "translation_entries" => {
-                        checked_copy(ctx.translation_entries_mut(), &map.next_value::<Vec<u32>>()?)?;
-                    }
-                    "translation_outdated" => {
-                        checked_copy(ctx.translation_outdated_mut(), &map.next_value::<Vec<u8>>()?)?;
-                    }
-                    "translation_next" => ctx.set_translation_next(map.next_value()?),
-                    "rotations" => {
-                        checked_copy(ctx.rotations_mut(), &map.next_value::<Vec<InterpSoaQuaternion>>()?)?;
-                    }
-                    "rotation_entries" => {
-                        checked_copy(ctx.rotation_entries_mut(), &map.next_value::<Vec<u32>>()?)?;
-                    }
-                    "rotation_outdated" => {
-                        checked_copy(ctx.rotation_outdated_mut(), &map.next_value::<Vec<u8>>()?)?;
-                    }
-                    "rotation_next" => ctx.set_rotation_next(map.next_value()?),
-                    "scales" => {
-                        checked_copy(ctx.scales_mut(), &map.next_value::<Vec<InterpSoaFloat3>>()?)?;
-                    }
-                    "scale_entries" => {
-                        checked_copy(ctx.scale_entries_mut(), &map.next_value::<Vec<u32>>()?)?;
-                    }
-                    "scale_outdated" => {
-                        checked_copy(ctx.scale_outdated_mut(), &map.next_value::<Vec<u8>>()?)?;
-                    }
-                    "scale_next" => ctx.set_scale_next(map.next_value()?),
-                    _ => {
-                        map.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-            }
+            let mut ctx = SamplingContext::new(raw.max_tracks);
+            ctx.set_animation_runtime_id(raw.animation_runtime_id);
+            ctx.set_ratio(raw.ratio);
+            checked_copy(ctx.translations_mut(), raw.translations.as_deref())?;
+            checked_copy(ctx.translation_entries_mut(), raw.translation_entries.as_deref())?;
+            checked_copy(ctx.translation_outdated_mut(), raw.translation_outdated.as_deref())?;
+            ctx.set_translation_next(raw.translation_next);
+            checked_copy(ctx.rotations_mut(), raw.rotations.as_deref())?;
+            checked_copy(ctx.rotation_entries_mut(), raw.rotation_entries.as_deref())?;
+            checked_copy(ctx.rotation_outdated_mut(), raw.rotation_outdated.as_deref())?;
+            ctx.set_rotation_next(raw.rotation_next);
+            checked_copy(ctx.scales_mut(), raw.scales.as_deref())?;
+            checked_copy(ctx.scale_entries_mut(), raw.scale_entries.as_deref())?;
+            checked_copy(ctx.scale_outdated_mut(), raw.scale_outdated.as_deref())?;
+            ctx.set_scale_next(raw.scale_next);
             Ok(ctx)
         }
     }
@@ -1173,17 +1206,17 @@ where
 
         let args = ctx.as_mut().translation_update_args(anim);
         Self::update_cache(args, anim, &anim.translations_ctrl(), ratio, prev_ratio);
-        let args = ctx.as_mut().translation_decompress_args();
+        let args = ctx.as_mut().translation_decompress_args(anim);
         Self::decompress_float3(args, anim.timepoints(), &anim.translations_ctrl(), anim.translations());
 
         let args = ctx.as_mut().rotation_update_args(anim);
         Self::update_cache(args, anim, &anim.rotations_ctrl(), ratio, prev_ratio);
-        let args = ctx.as_mut().rotation_decompress_args();
+        let args = ctx.as_mut().rotation_decompress_args(anim);
         Self::decompress_quat(args, anim.timepoints(), &anim.rotations_ctrl(), anim.rotations());
 
         let args = ctx.as_mut().scale_update_args(anim);
         Self::update_cache(args, anim, &anim.scales_ctrl(), ratio, prev_ratio);
-        let args = ctx.as_mut().scale_decompress_args();
+        let args = ctx.as_mut().scale_decompress_args(anim);
         Self::decompress_float3(args, anim.timepoints(), &anim.scales_ctrl(), anim.scales());
 
         Self::interpolates(anim, ctx.as_mut(), ratio, &mut output)?;
@@ -1222,7 +1255,8 @@ where
         if next == 0 || (delta.abs() > ctrl.iframe_interval / 2.0) {
             let mut iframe = -1;
             if !ctrl.iframe_desc.is_empty() {
-                iframe = (0.5 + ratio / ctrl.iframe_interval) as i32;
+                let max_iframe = (ctrl.iframe_desc.len() / 2) as i32;
+                iframe = ((0.5 + ratio / ctrl.iframe_interval) as i32).min(max_iframe);
             } else if next == 0 || delta < 0.0 {
                 iframe = 0;
             }
@@ -1356,7 +1390,12 @@ where
     ) {
         for j in 0..args.outdated.len() {
             let mut outdated = args.outdated[j];
-            for i in (8 * j)..(8 * j + 8) {
+            if outdated == 0 {
+                continue;
+            }
+            args.outdated[j] = 0;
+            let mut i = 8 * j;
+            while outdated != 0 {
                 if outdated & 1 != 0 {
                     let rights = &args.entries[i * 4..i * 4 + 4];
                     let lefts = [
@@ -1381,6 +1420,7 @@ where
                     Float3Key::simd_decompress(&k01, &k11, &k21, &k31, &mut args.values[i].value[1]);
                 }
                 outdated >>= 1;
+                i += 1;
             }
         }
     }
@@ -1393,7 +1433,12 @@ where
     ) {
         for j in 0..args.outdated.len() {
             let mut outdated = args.outdated[j];
-            for i in (8 * j)..(8 * j + 8) {
+            if outdated == 0 {
+                continue;
+            }
+            args.outdated[j] = 0;
+            let mut i = 8 * j;
+            while outdated != 0 {
                 if outdated & 1 != 0 {
                     let rights = &args.entries[i * 4..i * 4 + 4];
                     let lefts = [
@@ -1418,6 +1463,7 @@ where
                     QuaternionKey::simd_decompress(&k01, &k11, &k21, &k31, &mut args.values[i].value[1]);
                 }
                 outdated >>= 1;
+                i += 1;
             }
         }
     }
@@ -1623,6 +1669,11 @@ mod sampling_tests {
             job.set_output(output.clone());
             job.set_ratio(frame.ratio);
             job.run().unwrap();
+
+            let ctx = job.context().unwrap();
+            assert!(ctx.translation_outdated().iter().all(|&b| b == 0));
+            assert!(ctx.rotation_outdated().iter().all(|&b| b == 0));
+            assert!(ctx.scale_outdated().iter().all(|&b| b == 0));
 
             if S == 0 {
                 assert_eq!(output.borrow()[0], TX);
@@ -1910,6 +1961,10 @@ mod sampling_tests {
             let output = make_buf(vec![TX; 1]);
             job.set_output(output.clone());
             job.run()?;
+            let ctx = job.context().unwrap();
+            assert!(ctx.translation_outdated().iter().all(|&b| b == 0));
+            assert!(ctx.rotation_outdated().iter().all(|&b| b == 0));
+            assert!(ctx.scale_outdated().iter().all(|&b| b == 0));
             for item in output.buf().unwrap().iter() {
                 assert_eq!(item.translation.vec3(0), Vec3::new(1.0, -1.0, 5.0));
                 assert!(item
@@ -1958,7 +2013,7 @@ mod sampling_tests {
 
         let ctx: SamplingContext = job.context().unwrap().clone();
         let buf = rkyv::to_bytes::<Error>(&ctx).unwrap();
-        let archived = unsafe { rkyv::access_unchecked::<ArchivedSamplingContext>(&buf) };
+        let archived = rkyv::access::<ArchivedSamplingContext, Error>(&buf).unwrap();
         assert_eq!(archived.animation_runtime_id, ctx.animation_runtime_id());
         assert_eq!(archived.ratio, ctx.ratio());
         assert_eq!(&archived.translations, ctx.translations());
@@ -2025,5 +2080,14 @@ mod sampling_tests {
         assert_eq!(ctx_de.translations(), ctx.translations());
         assert_eq!(ctx_de.rotations(), ctx.rotations());
         assert_eq!(ctx_de.scales(), ctx.scales());
+
+        // Ensure fields appearing before `max_tracks` are preserved regardless of key order.
+        let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let max_tracks = obj.remove("max_tracks").unwrap();
+        let mut pairs: Vec<String> = obj.into_iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+        pairs.push(format!("\"max_tracks\":{max_tracks}"));
+        let reordered_json = format!("{{{}}}", pairs.join(","));
+        let ctx_reordered: SamplingContext = serde_json::from_str(&reordered_json).unwrap();
+        assert_eq!(ctx_reordered, ctx);
     }
 }
