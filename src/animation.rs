@@ -250,7 +250,8 @@ impl Drop for Animation {
         if !self.timepoints.is_null() {
             if self.size != 0 {
                 unsafe {
-                    let layout = Layout::from_size_align_unchecked(self.size, mem::size_of::<f32>());
+                    let layout = Layout::from_size_align(self.size, mem::align_of::<f32>())
+                        .expect("Animation drop layout invalid");
                     alloc::dealloc(self.timepoints as *mut u8, layout);
                 }
             }
@@ -454,7 +455,7 @@ impl Animation {
     /// Reads an `Animation` from a file path.
     #[cfg(not(feature = "wasm"))]
     pub fn from_path<P: AsRef<std::path::Path>>(path: P) -> Result<Animation, OzzError> {
-        let mut archive = Archive::from_path(path)?;
+        let mut archive = Archive::from_path_buffered(path)?;
         Animation::from_archive(&mut archive)
     }
 
@@ -552,7 +553,7 @@ impl Animation {
     }
 
     fn new(meta: AnimationMeta) -> Animation {
-        static RUNTIME_ID_COUNTER: AtomicU32 = AtomicU32::new(0);
+        static RUNTIME_ID_COUNTER: AtomicU32 = AtomicU32::new(1);
 
         let mut animation = Animation {
             runtime_id: RUNTIME_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
@@ -614,17 +615,15 @@ impl Animation {
         size = size.div_ceil(ALIGN as u64) * ALIGN as u64;
         size += animation.s_iframe_desc_count as u64 * mem::size_of::<u32>() as u64;
 
-        if size > usize::MAX as u64 {
-            alloc::handle_alloc_error(Layout::new::<u8>());
-        }
-        animation.size = size as usize;
+        animation.size = usize::try_from(size).expect("Animation allocation size overflow");
 
         unsafe {
             let mut ptr = if animation.size == 0 {
                 ptr::NonNull::<f32>::dangling().as_ptr() as *mut u8
             } else {
-                let layout = Layout::from_size_align_unchecked(animation.size, mem::size_of::<f32>());
-                let ptr = alloc::alloc(layout);
+                let layout =
+                    Layout::from_size_align(animation.size, ALIGN).expect("Animation allocation layout invalid");
+                let ptr = alloc::alloc_zeroed(layout);
                 if ptr.is_null() {
                     alloc::handle_alloc_error(layout);
                 }
@@ -951,7 +950,7 @@ impl Animation {
 
 #[cfg(feature = "rkyv")]
 #[repr(C)]
-#[derive(rkyv::Portable)]
+#[derive(rkyv::Portable, bytecheck::CheckBytes)]
 pub struct ArchivedAnimation {
     pub duration: rkyv::primitive::ArchivedF32,
     pub num_tracks: rkyv::primitive::ArchivedU32,
@@ -1299,6 +1298,21 @@ mod tests {
 
     #[test]
     #[wasm_bindgen_test]
+    fn test_empty_animation_allocation() {
+        let anim1 = Animation::new(AnimationMeta::default());
+        let anim2 = Animation::new(AnimationMeta::default());
+        assert_ne!(anim1.runtime_id(), 0);
+        assert_ne!(anim2.runtime_id(), 0);
+        assert_ne!(anim1.runtime_id(), anim2.runtime_id());
+        assert_eq!(anim1.num_tracks(), 0);
+        assert!(anim1.timepoints().is_empty());
+        assert!(anim1.translations().is_empty());
+        assert!(anim1.rotations().is_empty());
+        assert!(anim1.scales().is_empty());
+    }
+
+    #[test]
+    #[wasm_bindgen_test]
     fn test_read_animation() {
         let animation = Animation::from_path("./resource/playback/animation.ozz").unwrap();
 
@@ -1361,7 +1375,7 @@ mod tests {
 
         let animation = Animation::from_path("./resource/playback/animation.ozz").unwrap();
         let buf = rkyv::to_bytes::<Error>(&animation).unwrap();
-        let archived = unsafe { rkyv::access_unchecked::<ArchivedAnimation>(&buf) };
+        let archived = rkyv::access::<ArchivedAnimation, Error>(&buf).unwrap();
         let animation2: Animation = rkyv::deserialize::<_, Error>(archived).unwrap();
 
         assert_eq!(animation.duration(), animation2.duration());
