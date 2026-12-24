@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use thiserror::Error;
 
 /// Ozz error type.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum OzzError {
     /// The buffer() is already borrowed or locked.
     ///
@@ -54,8 +54,6 @@ pub enum OzzError {
     InvalidRepr,
 
     /// Unexpected error.
-    ///
-    /// The variant name is kept for backward compatibility, it is misspelled.
     #[error("Unexpected error")]
     Unexpected,
 }
@@ -85,6 +83,10 @@ impl OzzError {
         matches!(self, OzzError::InvalidJob)
     }
 
+    pub fn is_invalid_index(&self) -> bool {
+        matches!(self, OzzError::InvalidIndex)
+    }
+
     pub fn is_io(&self) -> bool {
         matches!(self, OzzError::IO(_))
     }
@@ -109,7 +111,7 @@ impl OzzError {
         matches!(self, OzzError::InvalidRepr)
     }
 
-    pub fn is_unexcepted(&self) -> bool {
+    pub fn is_unexpected(&self) -> bool {
         matches!(self, OzzError::Unexpected)
     }
 }
@@ -180,9 +182,11 @@ pub(crate) fn align_usize(size: usize, align: usize) -> usize {
 }
 
 #[inline(always)]
-pub(crate) fn align_ptr(ptr: *mut u8, align: usize) -> *mut u8 {
+pub(crate) unsafe fn align_ptr(ptr: *mut u8, align: usize) -> *mut u8 {
     debug_assert!(align.is_power_of_two());
-    align_usize(ptr as usize, align) as *mut u8
+    let offset = ptr.align_offset(align);
+    debug_assert_ne!(offset, usize::MAX);
+    unsafe { ptr.add(offset) }
 }
 
 /// Represents a reference to the ozz resource object.

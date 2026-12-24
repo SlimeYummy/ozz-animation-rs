@@ -19,11 +19,11 @@ impl Endian {
         }
     }
 
-    pub fn from_tag(tag: u8) -> Endian {
-        if tag == 0 {
-            Endian::Big
-        } else {
-            Endian::Little
+    pub fn from_tag(tag: u8) -> Option<Endian> {
+        match tag {
+            0 => Some(Endian::Big),
+            1 => Some(Endian::Little),
+            _ => None,
         }
     }
 }
