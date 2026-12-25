@@ -331,6 +331,8 @@ mod local_to_model_tests {
         job.set_skeleton(skeleton.clone());
         job.set_input(Rc::new(RefCell::new(vec![SoaTransform::default(); num_joints + 10])));
         job.set_output(Rc::new(RefCell::new(vec![Mat4::IDENTITY; 1])));
+        assert!(!job.validate());
+        assert!(job.run().unwrap_err().is_invalid_job());
 
         let mut job = LocalToModelJob::default();
         job.set_skeleton(skeleton.clone());

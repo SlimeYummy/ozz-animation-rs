@@ -216,7 +216,7 @@ impl IKAimJob {
 
     /// Validates `IKAimJob` parameters.
     #[inline]
-    fn validate(&self) -> bool {
+    pub fn validate(&self) -> bool {
         vec3_is_normalized(self.forward)
     }
 
@@ -286,7 +286,7 @@ impl IKAimJob {
         };
 
         let twisted_fu = quat_positive_w(twisted);
-        if self.weight < 1.0 {
+        if self.weight < 1.0 || self.weight.is_nan() {
             let simd_weight = f32x4::splat(self.weight).simd_max(ZERO);
             self.joint_correction = quat_normalize(fx4_lerp(QUAT_UNIT, twisted_fu, simd_weight));
         } else {
