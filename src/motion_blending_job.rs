@@ -89,7 +89,7 @@ impl MotionBlendingJob {
 
         for layer in &self.layers {
             let weight = layer.weight;
-            if weight <= 0.0 {
+            if weight <= 0.0 || weight.is_nan() {
                 continue;
             }
             acc_weight += weight;

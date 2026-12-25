@@ -343,11 +343,11 @@ where
             ok &= !self.joint_matrices.as_ref()?.buf().ok()?.is_empty();
 
             let joint_indices = self.joint_indices.as_ref()?.buf().ok()?;
-            ok &= joint_indices.len() >= self.vertex_count * self.influences_count;
+            ok &= joint_indices.len() >= self.vertex_count.checked_mul(self.influences_count)?;
 
             if self.influences_count > 1 {
                 let joint_weights = self.joint_weights.as_ref()?.buf().ok()?;
-                ok &= joint_weights.len() >= self.vertex_count * (self.influences_count - 1);
+                ok &= joint_weights.len() >= self.vertex_count.checked_mul(self.influences_count - 1)?;
             }
 
             ok &= self.in_positions.as_ref()?.buf().ok()?.len() >= self.vertex_count;
@@ -414,6 +414,9 @@ macro_rules! skinning_1 {
     ($fn:ident, $it:tt, $pnt:tt) => {
         fn $fn(&mut self) -> Result<(), OzzError> {
             let matrices = self.joint_matrices.as_ref().ok_or(OzzError::InvalidJob)?.buf()?;
+            if matrices.is_empty() {
+                return Err(OzzError::InvalidJob);
+            }
             it!($it, let it_matrices = self.joint_it_matrices.as_ref().ok_or(OzzError::InvalidJob)?.buf()?);
             let indices = unpack_buf(&self.joint_indices, self.vertex_count)?;
 
@@ -448,9 +451,14 @@ macro_rules! skinning_1 {
 macro_rules! skinning_impl {
     ($self:expr, $n:expr, $it:tt, $pnt:tt) => {
         let matrices = $self.joint_matrices.as_ref().ok_or(OzzError::InvalidJob)?.buf()?;
+        if matrices.is_empty() {
+            return Err(OzzError::InvalidJob);
+        }
         it!($it, let it_matrices = $self.joint_it_matrices.as_ref().ok_or(OzzError::InvalidJob)?.buf()?);
-        let indices = unpack_buf(&$self.joint_indices, $self.vertex_count * $n)?;
-        let weights = unpack_buf(&$self.joint_weights, $self.vertex_count * ($n - 1))?;
+        let required_indices = $self.vertex_count.checked_mul($n).ok_or(OzzError::InvalidJob)?;
+        let required_weights = $self.vertex_count.checked_mul($n - 1).ok_or(OzzError::InvalidJob)?;
+        let indices = unpack_buf(&$self.joint_indices, required_indices)?;
+        let weights = unpack_buf(&$self.joint_weights, required_weights)?;
 
         pnt!($pnt,
             let in_positions = unpack_buf(&$self.in_positions, $self.vertex_count)?;
@@ -529,7 +537,7 @@ where
     /// Runs skinning job's task.
     /// Validation is performed before any operation.
     pub fn run(&mut self) -> Result<(), OzzError> {
-        if self.influences_count == 0 {
+        if self.influences_count == 0 || (self.in_normals.is_none() && self.in_tangents.is_some()) {
             return Err(OzzError::InvalidJob);
         }
 
@@ -784,6 +792,25 @@ mod skinning_tests {
             assert!(!job.validate());
             assert!(job.run().unwrap_err().is_invalid_job());
             job.set_joint_weights(joint_weights.clone());
+
+            // in_tangents without in_normals
+            job.set_in_tangents(in_tangents.clone());
+            assert!(!job.validate());
+            assert!(job.run().unwrap_err().is_invalid_job());
+            job.clear_in_tangents();
+
+            // empty joint_matrices with vertex_count == 0
+            job.set_vertex_count(0);
+            job.set_joint_matrices(Rc::new(RefCell::new(vec![])));
+            assert!(!job.validate());
+            assert!(job.run().unwrap_err().is_invalid_job());
+            job.set_joint_matrices(matrices.clone());
+
+            // vertex_count * influences_count overflow
+            job.set_vertex_count(usize::MAX);
+            job.set_influences_count(2);
+            assert!(!job.validate());
+            assert!(job.run().unwrap_err().is_invalid_job());
         }
     }
 

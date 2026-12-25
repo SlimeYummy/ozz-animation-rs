@@ -136,7 +136,7 @@ pub struct BlendingJob<
     output: Option<O>,
 }
 
-pub type BlendingJobRef<'t> = BlendingJob<&'t Skeleton, &'t [SoaTransform], &'t mut SoaTransform>;
+pub type BlendingJobRef<'t> = BlendingJob<&'t Skeleton, &'t [SoaTransform], &'t mut [SoaTransform]>;
 pub type BlendingJobRc = BlendingJob<Rc<Skeleton>, Rc<RefCell<Vec<SoaTransform>>>, Rc<RefCell<Vec<SoaTransform>>>>;
 pub type BlendingJobArc = BlendingJob<Arc<Skeleton>, Arc<RwLock<Vec<SoaTransform>>>, Arc<RwLock<Vec<SoaTransform>>>>;
 
@@ -363,7 +363,7 @@ where
                 return Err(OzzError::InvalidJob);
             }
 
-            if layer.weight <= 0.0 {
+            if layer.weight <= 0.0 || layer.weight.is_nan() {
                 continue;
             }
             ctx.accumulated_weight += layer.weight;

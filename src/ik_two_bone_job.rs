@@ -298,7 +298,7 @@ impl IKTwoBoneJob {
 
     /// Validates `IKTwoBoneJob` parameters.
     #[inline]
-    fn validate(&self) -> bool {
+    pub fn validate(&self) -> bool {
         vec3_is_normalized(self.mid_axis)
     }
 
@@ -309,7 +309,7 @@ impl IKTwoBoneJob {
             return Err(OzzError::InvalidJob);
         }
 
-        if self.weight <= 0.0 {
+        if self.weight <= 0.0 || self.weight.is_nan() {
             self.start_joint_correction = QUAT_UNIT;
             self.mid_joint_correction = QUAT_UNIT;
             self.reached = false;
