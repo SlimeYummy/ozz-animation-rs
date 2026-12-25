@@ -207,7 +207,7 @@ impl<V: TrackValue> Track<V> {
     /// Reads an `Track` from a file path.
     #[cfg(not(feature = "wasm"))]
     pub fn from_path<P: AsRef<std::path::Path>>(path: P) -> Result<Track<V>, OzzError> {
-        let mut archive = Archive::from_path(path)?;
+        let mut archive = Archive::from_path_buffered(path)?;
         Track::from_archive(&mut archive)
     }
 

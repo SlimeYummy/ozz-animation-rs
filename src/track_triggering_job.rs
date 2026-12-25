@@ -16,9 +16,9 @@ use crate::track::Track;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Edge {
     /// Ratio at which track value crossed threshold.
-    ratio: f32,
-    /// true is edge is rising (getting higher than threshold).
-    rising: bool,
+    pub ratio: f32,
+    /// true if edge is rising (getting higher than threshold).
+    pub rising: bool,
 }
 
 impl Edge {
@@ -173,7 +173,7 @@ where
     /// Validates `TrackTriggeringJob` parameters.
     #[inline]
     pub fn validate(&self) -> bool {
-        self.track.is_some()
+        self.track.is_some() && self.from.is_finite() && self.to.is_finite()
     }
 
     /// Runs track triggering job's task.
@@ -181,7 +181,7 @@ where
     ///
     /// Returns an iterator of `Edge` that represents the detected edges.
     pub fn run(&mut self) -> Result<TrackTriggeringIter<'_, T>, OzzError> {
-        if self.track.is_none() {
+        if !self.validate() {
             return Err(OzzError::InvalidJob);
         }
         if self.max_cycles != 0 {
@@ -208,7 +208,7 @@ where
 {
     job: &'t TrackTriggeringJob<T>,
     track: Option<&'t Track<f32>>, // also used as end marker
-    outer: f32,
+    outer: f64,
     inner: isize,
 }
 
@@ -222,7 +222,7 @@ where
         TrackTriggeringIter {
             job,
             track: if end { None } else { Some(track) },
-            outer: job.from.floor(),
+            outer: (job.from as f64).floor(),
             inner: if job.from < job.to {
                 0
             } else {
@@ -277,21 +277,23 @@ where
         let track = self.track?;
 
         let key_count = track.key_count() as isize;
-        if self.job.to > self.job.from {
+        let from = self.job.from as f64;
+        let to = self.job.to as f64;
+        if to > from {
             // from => to
-            while self.outer < self.job.to {
+            while self.outer < to {
                 while self.inner < key_count {
                     let it0 = if self.inner == 0 { key_count - 1 } else { self.inner - 1 };
                     if let Some(mut edge) = self.detect_edge(it0 as usize, self.inner as usize, true) {
-                        edge.ratio += self.outer;
-                        if edge.ratio >= self.job.from && (edge.ratio < self.job.to || self.job.to >= 1.0 + self.outer)
-                        {
+                        let ratio = edge.ratio as f64 + self.outer;
+                        if ratio >= from && (ratio < to || to >= 1.0 + self.outer) {
+                            edge.ratio = ratio as f32;
                             self.inner += 1;
                             return Some(edge);
                         }
                     }
                     // no edge found
-                    if track.ratios()[self.inner as usize] + self.outer >= self.job.to {
+                    if track.ratios()[self.inner as usize] as f64 + self.outer >= to {
                         break;
                     }
                     self.inner += 1;
@@ -301,20 +303,19 @@ where
             }
         } else {
             // to => from
-            while self.outer + 1.0 > self.job.to {
+            while self.outer + 1.0 > to {
                 while self.inner >= 0 {
                     let it0 = if self.inner == 0 { key_count - 1 } else { self.inner - 1 };
                     if let Some(mut edge) = self.detect_edge(it0 as usize, self.inner as usize, false) {
-                        edge.ratio += self.outer;
-                        if edge.ratio >= self.job.to
-                            && (edge.ratio < self.job.from || self.job.from >= 1.0 + self.outer)
-                        {
+                        let ratio = edge.ratio as f64 + self.outer;
+                        if ratio >= to && (ratio < from || from >= 1.0 + self.outer) {
+                            edge.ratio = ratio as f32;
                             self.inner -= 1;
                             return Some(edge);
                         }
                     }
                     // no edge found
-                    if track.ratios()[self.inner as usize] + self.outer <= self.job.to {
+                    if track.ratios()[self.inner as usize] as f64 + self.outer <= to {
                         break;
                     }
                     self.inner -= 1;
@@ -356,6 +357,18 @@ mod track_triggering_tests {
         job.set_to(0.0);
         assert!(job.validate());
         assert!(job.run().is_ok());
+
+        for (from, to) in [
+            (f32::NAN, 1.0),
+            (0.0, f32::NAN),
+            (f32::INFINITY, 1.0),
+            (0.0, f32::NEG_INFINITY),
+        ] {
+            job.set_from(from);
+            job.set_to(to);
+            assert!(!job.validate());
+            assert!(job.run().unwrap_err().is_invalid_job());
+        }
     }
 
     #[test]
@@ -406,6 +419,16 @@ mod track_triggering_tests {
         assert!(job.run().is_ok());
         job.set_max_cycles(4);
         assert!(job.run().unwrap_err().is_invalid_job());
+
+        // Large f32 ranges >= 2^24 must terminate (used to loop forever with f32 `outer += 1.0`).
+        job.set_max_cycles(16);
+        job.set_from(16_777_216.0);
+        job.set_to(16_777_218.0);
+        assert_eq!(job.run().unwrap().count(), 4);
+
+        job.set_from(-16_777_216.0);
+        job.set_to(-16_777_218.0);
+        assert_eq!(job.run().unwrap().count(), 4);
     }
 
     #[test]
