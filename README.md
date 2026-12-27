@@ -55,27 +55,22 @@ use std::rc::Rc;
 let skeleton = Rc::new(Skeleton::from_path("./resource/playback/skeleton.ozz").unwrap());
 let animation = Rc::new(Animation::from_path("./resource/playback/animation.ozz").unwrap());
 
-// Init sample job (Rc style)
+// Init & run sample job (Rc style)
 let mut sample_job: SamplingJobRc = SamplingJob::default();
 sample_job.set_animation(animation.clone());
 sample_job.set_context(SamplingContext::new(animation.num_tracks()));
 let sample_out = Rc::new(RefCell::new(vec![SoaTransform::default(); skeleton.num_soa_joints()]));
 sample_job.set_output(sample_out.clone());
+sample_job.set_ratio(0.5);
+sample_job.run().unwrap();
 
-// Init local to model job (Ref style)
+// Init & run local to model job (Ref style)
 let mut l2m_job: LocalToModelJobRef = LocalToModelJob::default();
 l2m_job.set_skeleton(&skeleton);
 let sample_out_ref = sample_out.borrow();
 l2m_job.set_input(sample_out_ref.as_ref());
 let mut l2m_out = vec![Mat4::default(); skeleton.num_joints()];
 l2m_job.set_output(&mut l2m_out);
-
-// Run the jobs
-let ratio = 0.5;
-
-sample_job.set_ratio(ratio);
-sample_job.run().unwrap();
-
 l2m_job.run().unwrap();
 l2m_out.buf().unwrap(); // Outputs here, are model-space matrices
 ```

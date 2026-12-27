@@ -1,3 +1,5 @@
+#![cfg(feature = "rkyv")]
+
 use ozz_animation_rs::*;
 use rand::{rng, RngExt};
 use std::cell::RefCell;
@@ -115,6 +117,9 @@ fn execute_contexts(name: &str, skel_path: &str, anim_path: &str) {
         sample_job.set_ratio(ratio);
         sample_job.run().unwrap();
         let context = sample_job.context().unwrap().clone_without_animation_runtime_id();
+        assert!(context.translation_outdated().iter().all(|&b| b == 0));
+        assert!(context.rotation_outdated().iter().all(|&b| b == 0));
+        assert!(context.scale_outdated().iter().all(|&b| b == 0));
         if context != contexts[idx] {
             common::save_rkyv(
                 "context",

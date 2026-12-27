@@ -1,3 +1,5 @@
+#![cfg(feature = "rkyv")]
+
 use ozz_animation_rs::*;
 use wasm_bindgen_test::*;
 
@@ -61,6 +63,10 @@ fn test_track_triggering_deterministic() {
         job.set_threshold(0.5);
 
         let results: Vec<_> = job.run().unwrap().collect();
+        for edge in &results {
+            assert!(edge.ratio.is_finite());
+            let _ = edge.rising;
+        }
         all_data.push(TestTriggeringData { from, to, results });
     }
 

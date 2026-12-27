@@ -12,7 +12,7 @@ extern "C" {
 }
 
 pub fn read_file(path: &str) -> Result<Vec<u8>, Error> {
-    let buf = read_file_sync(path).unwrap();
+    let buf = read_file_sync(path)?;
     let array = Uint8Array::new(&buf);
     Ok(array.to_vec())
 }

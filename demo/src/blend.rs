@@ -136,7 +136,7 @@ impl OzzExample for OzzBlend {
             // animation2
             self.blending_job.layers_mut()[0].weight = 0.0;
             self.blending_job.layers_mut()[1].weight = 1.0;
-            self.blending_job.layers_mut()[2].weight = 1.0;
+            self.blending_job.layers_mut()[2].weight = 0.0;
         } else {
             // blend
             self.blending_job.layers_mut()[0].weight = (1.0 - 2.0 * ratio).clamp(0.0, 1.0); // 0%=1.0, 50%=0.0, 100%=0.0
